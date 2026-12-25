@@ -60,6 +60,20 @@ If the CLI reports `ERR_PNPM_IGNORED_BUILDS`, check which packages it names. Rel
 
 After an interrupted install, the target profile's `package.json` may list `dsh-ssh-tunnel` in `dependencies` but not in `dsh.profile.bundles`. Repeating `add` alone may not restore registration. First rule out intentional disabling and confirm that a compatible release with the bundled SSH client is available. Then stop DSH, run `dsh plugin --profile <profile> remove dsh-ssh-tunnel` and use `add` to install that release.
 
+## Outbound proxy (optional)
+
+All SSH connections can be routed through one HTTP CONNECT proxy. Set `SSH_PROXY` in the environment of the process that starts DSH, then restart the host:
+
+```sh
+SSH_PROXY=http://proxy.example:3128 dsh web
+```
+
+- Only `http://` proxies are supported, in the form `http://[user:password@]host:port`; SOCKS5 is not supported.
+- An empty `SSH_PROXY` means a direct connection. `NO_PROXY` / `no_proxy` is a comma-separated bypass list: exact hosts, domain suffixes (`example.com` or `.example.com`), `host:port` and `*` are recognized.
+- The setting applies to every SSH connection: sidebar terminals, `SSHManager`, SFTP and reconnect. The proxy carries TCP bytes only; host-key verification, workspace grants, approvals and the local path guard are unchanged.
+- Proxy credentials come only from the environment and are not written to the host store, settings storage or tool results. Like any environment variable they may be readable by other processes of the same user; prefer an unauthenticated internal proxy or a low-privilege proxy account.
+- There is no UI or settings storage; change the host process environment and restart.
+
 ## Sidebar
 
 One sidebar tab with three pages; the UI follows the DSH interface language between Chinese and English live:

@@ -61,6 +61,20 @@ dsh plugin --profile <profile> add "dsh-ssh-tunnel@1.4.0"
 
 安装中断后，若目标 profile 的 `package.json` 中 `dependencies` 已有 `dsh-ssh-tunnel`，但 `dsh.profile.bundles` 中没有，重复 `add` 不一定能补上登记。先排除主动禁用，并确认有兼容且内置 SSH 客户端的版本可安装。然后停止 DSH，运行 `dsh plugin --profile <profile> remove dsh-ssh-tunnel`，再用 `add` 安装该版本。
 
+## 出站代理（可选）
+
+所有 SSH 连接可以统一经一个 HTTP CONNECT 代理出站。在启动 DSH 的进程环境中设置 `SSH_PROXY`（改完需重启宿主）：
+
+```sh
+SSH_PROXY=http://proxy.example:3128 dsh web
+```
+
+- 只支持 `http://` 代理，格式为 `http://[用户名:密码@]主机:端口`；不支持 SOCKS5。
+- `SSH_PROXY` 为空即直连。`NO_PROXY` / `no_proxy` 用逗号分隔目标，支持精确主机、域名后缀（`example.com` 或 `.example.com`）、`主机:端口` 和 `*`；命中的目标直连。
+- 设置对所有 SSH 连接生效：侧栏终端、`SSHManager`、SFTP 与断线重连。代理只承载 TCP 字节流；主机密钥校验、工作区授权、审批和本机路径守卫都不变。
+- 代理凭据只从环境变量读取，不写入主机库、设置存储或工具结果；它们和其他环境变量一样可能被同一用户的其他进程读到，优先使用无认证的内网代理或低权限代理账号。
+- 不提供界面或设置存储；修改代理时改宿主进程环境并重启。
+
 ## 侧栏
 
 侧栏只有一个 Tab，内部三页；界面随 DSH 界面语言在中文 / 英文间即时切换：

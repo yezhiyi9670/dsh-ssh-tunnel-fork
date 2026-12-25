@@ -11,6 +11,9 @@ import { join, parse } from 'node:path'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { generateKeyPairSync } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
+import { createServer } from 'node:http'
+import { connect as netConnect, createServer as createNetServer } from 'node:net'
+import { parseProxyEnv, shouldBypassProxy, openSshProxySocket } from '../lib/proxy.js'
 import { normalizeProjectKey, isPathInsideRoots, constrainToWorkspace, workspaceRoot, workspaceRoots, checkDownloadTarget } from '../lib/shared/path.js'
 import { remotePathFrom, validateRemoteDir } from '../lib/shared/remote-dir.js'
 import { requireString, stringOrDefault } from '../lib/shared/args.js'
@@ -139,6 +142,61 @@ test('normalizeProjectKey strips trailing slash', () => {
 test('normalizeProjectKey empty', () => {
   assert.equal(normalizeProjectKey(''), '')
   assert.equal(normalizeProjectKey(null), '')
+})
+
+test('proxy: SSH_PROXY parsing and NO_PROXY matching', () => {
+  assert.equal(parseProxyEnv({}), null)
+  assert.deepEqual(parseProxyEnv({ SSH_PROXY: 'http://user:p%40ss@proxy.local:3128' }), {
+    host: 'proxy.local', port: 3128, username: 'user', password: 'p@ss',
+  })
+  assert.equal(parseProxyEnv({ SSH_PROXY: 'proxy.local:3128' }).host, 'proxy.local')
+  assert.equal(parseProxyEnv({ SSH_PROXY: 'proxy.local:3128' }).port, 3128)
+  assert.throws(() => parseProxyEnv({ SSH_PROXY: 'socks5://proxy.local:1080' }), /only supports http/)
+  assert.equal(shouldBypassProxy('127.0.0.1', 22, { NO_PROXY: 'localhost,127.0.0.1,::1,[::1]' }), true)
+  assert.equal(shouldBypassProxy('::1', 22, { NO_PROXY: '[::1]' }), true)
+  assert.equal(shouldBypassProxy('example.com', 22, { NO_PROXY: '.example.com' }), true)
+  assert.equal(shouldBypassProxy('sub.example.com', 22, { NO_PROXY: 'example.com' }), true)
+  assert.equal(shouldBypassProxy('badexample.com', 22, { NO_PROXY: 'example.com' }), false)
+  assert.equal(shouldBypassProxy('example.com', 2222, { NO_PROXY: 'example.com:22' }), false)
+  assert.equal(shouldBypassProxy('example.com', 22, { NO_PROXY: 'example.com:22' }), true)
+  assert.equal(shouldBypassProxy('anything', 22, { NO_PROXY: '*' }), true)
+})
+
+test('exec: proxy preserves an early SSH banner', async () => {
+  const server = createNetServer((socket) => {
+    let request = ''
+    let replied = false
+    socket.on('data', (chunk) => {
+      request += chunk.toString('latin1')
+      if (replied || !request.includes('\r\n\r\n')) return
+      replied = true
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\nSSH-2.0-early\r\n')
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const sock = await openSshProxySocket('target.example', 22, {
+      env: { SSH_PROXY: `http://127.0.0.1:${server.address().port}`, NO_PROXY: '' },
+    })
+    assert.ok(sock)
+    const banner = await new Promise((resolve, reject) => {
+      let text = ''
+      const timer = setTimeout(() => reject(new Error('banner timeout')), 2000)
+      sock.on('data', (chunk) => {
+        text += chunk.toString('latin1')
+        if (text.includes('\n')) {
+          clearTimeout(timer)
+          resolve(text)
+        }
+      })
+      sock.on('error', reject)
+      sock.resume()
+    })
+    assert.match(banner, /^SSH-2\.0-early/)
+    sock.destroy()
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
 })
 
 test('remote directory: absolute override, literal relative names and mandatory operands', () => {
@@ -1031,6 +1089,46 @@ async function startSshServer(onExec, onSftp) {
   return server
 }
 
+async function startHttpConnectProxy() {
+  const connections = []
+  const sockets = new Set()
+  const server = createServer()
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  server.on('connect', (req, clientSocket, head) => {
+    const index = req.url.lastIndexOf(':')
+    const host = req.url.slice(0, index).replace(/^\[|\]$/g, '')
+    const port = Number(req.url.slice(index + 1))
+    connections.push({
+      url: req.url,
+      authorization: req.headers['proxy-authorization'] || '',
+    })
+    const upstream = netConnect({ host, port }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head && head.length) upstream.write(head)
+      upstream.pipe(clientSocket)
+      clientSocket.pipe(upstream)
+    })
+    upstream.on('error', () => {
+      try { clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n') } catch {}
+    })
+    clientSocket.on('error', () => upstream.destroy())
+    upstream.on('close', () => clientSocket.destroy())
+    clientSocket.on('close', () => upstream.destroy())
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    server,
+    connections,
+    close() {
+      for (const socket of sockets) socket.destroy()
+      return new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
+
 async function makeLiveSession(server) {
   const port = server.address().port
   const registry = createSessionRegistry({
@@ -1361,6 +1459,106 @@ test('exec: owner defaults, model approvals and SFTP use the same live project a
   }
 })
 await Promise.all(pending)
+
+if (process.argv.includes('--no-listen')) {
+  skipped++
+  console.log('skip ', 'exec: SSH_PROXY routes the connection through HTTP CONNECT')
+} else {
+  const savedEnv = {
+    SSH_PROXY: process.env.SSH_PROXY,
+    ssh_proxy: process.env.ssh_proxy,
+    NO_PROXY: process.env.NO_PROXY,
+    no_proxy: process.env.no_proxy,
+  }
+  const restoreEnv = () => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  const commands = []
+  const server = await startSshServer((_client, accept, info) => {
+    commands.push(info.command)
+    const stream = accept()
+    stream.exit(0)
+    stream.end()
+  })
+  const proxy = await startHttpConnectProxy()
+  try {
+    process.env.SSH_PROXY = `http://user:pass@127.0.0.1:${proxy.server.address().port}`
+    delete process.env.ssh_proxy
+    delete process.env.NO_PROXY
+    delete process.env.no_proxy
+    const disposers = []
+    let ssh
+    const agent = { session: { id: 'model', header: { cwd: WS_ROOT } } }
+    const services = {
+      sandboxPolicy: {
+        resolve() {
+          return { mode: 'danger-full-access', workspaceRoot: WS_ROOT }
+        },
+      },
+    }
+    const ctx = {
+      sessions: { get: (id) => id === 'model' ? agent.session : undefined },
+      get: (key) => services[key],
+      webServer: { register: () => () => {} },
+      tools: { register(tool) { ssh = tool; return () => {} } },
+      effect(fn) { disposers.push(fn()) },
+    }
+    const handle = createApiHandler(ctx)
+    async function api(method, fields = {}) {
+      const res = mockHttpResponse()
+      await handle({
+        method: 'POST',
+        url: `/dsh-ssh-tunnel/api/${method}`,
+        async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ projectPathKey: WS_ROOT, ...fields })) },
+      }, res, owner)
+      const result = JSON.parse(res.body)
+      assert.equal(res.statusCode, 200, `${method}: ${result.error}`)
+      return result
+    }
+    try {
+      apply(ctx)
+      const host = {
+        host: '127.0.0.1',
+        port: server.address().port,
+        username: 'user',
+        authType: 'password',
+        password: 'pass',
+      }
+      const hostId = (await api('saveHost', { host })).host.id
+      await api('setGrants', { hostIds: [hostId] })
+      const { promptId } = await api('connect', { hostId })
+      assert.ok(promptId)
+      const { session } = await api('answerPrompt', { promptId, trustHostKey: true, connectAfter: true })
+      const result = await ssh.execute(
+        { session_id: session.session_id, action: 'exec', command: 'pwd' },
+        { agent, callId: 'proxy-fixture' },
+      )
+      assert.equal(result.isError, false)
+      assert.deepEqual(commands, ['pwd'])
+      assert.ok(proxy.connections.length >= 2, `expected proxy dials, got ${proxy.connections.length}`)
+      assert.ok(proxy.connections.every((item) => item.url === `127.0.0.1:${server.address().port}`))
+      assert.ok(proxy.connections.every((item) =>
+        item.authorization === `Basic ${Buffer.from('user:pass').toString('base64')}`))
+      await api('disconnect', { sessionId: session.session_id })
+      await api('deleteHost', { id: hostId })
+    } finally {
+      for (const dispose of disposers.reverse()) dispose()
+    }
+    passed++
+    console.log('ok  ', 'exec: SSH_PROXY routes the connection through HTTP CONNECT')
+  } catch (error) {
+    failed++
+    console.error('FAIL', 'exec: SSH_PROXY routes the connection through HTTP CONNECT', error && error.stack ? error.stack : error)
+  } finally {
+    restoreEnv()
+    await proxy.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
 for (const d of tempDirs) {
   try { rmSync(d, { recursive: true, force: true }) } catch {}
 }

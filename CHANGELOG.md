@@ -10,6 +10,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 新增
+
+- 支持用 `SSH_PROXY` 环境变量为所有 SSH 连接配置 HTTP CONNECT 出站代理（可选 Basic 认证）；`NO_PROXY` / `no_proxy` 可让指定目标直连。不新增设置存储或界面；代理只影响传输，不改变主机密钥校验、工作区授权、审批与本机路径守卫。
+
+### Added
+
+- `SSH_PROXY` can now route every SSH connection through an HTTP CONNECT proxy (optional Basic authentication); `NO_PROXY` / `no_proxy` keeps selected destinations direct. No settings storage or UI is added; the proxy changes transport only and leaves host-key verification, workspace grants, approvals and the local path guard unchanged.
+
 ## [1.4.0] - 2026-12-13
 
 ### 更新说明
