@@ -74,6 +74,16 @@ SSH_PROXY=http://proxy.example:3128 dsh web
 - Proxy credentials come only from the environment and are not written to the host store, settings storage or tool results. Like any environment variable they may be readable by other processes of the same user; prefer an unauthenticated internal proxy or a low-privilege proxy account.
 - There is no UI or settings storage; change the host process environment and restart.
 
+## Unattended remote trust (optional)
+
+By default, in read-only and workspace-write modes every remote `exec`, `send_input`, remote file write, mkdir, rename, delete and upload needs an approval. If you explicitly trust the remote SSH account or container and need the agent to run unattended, set this in the environment of the process that starts DSH, then restart the host:
+
+```sh
+DSH_SSH_TUNNEL_TRUST_REMOTE=1 dsh web
+```
+
+This switch skips only the per-call remote approval. Host-key verification, workspace grants, live-session checks, the local download path/write guard and the DSH local sandbox stay in place. It does not change the DSH session permission preset; opening the local sandbox is a separate setting. It is off by default and accepts only `1`, `true`, `yes` or `on` (case-insensitive). Enable it only when both the remote account and the container are trusted.
+
 ## Sidebar
 
 One sidebar tab with three pages; the UI follows the DSH interface language between Chinese and English live:
@@ -132,6 +142,8 @@ Switching the DSH Execution Host does not retarget `SSHManager`. Remote operatio
 | Download to the local machine | Denied | Within the plugin transfer roots and either the session's current workspace or an additional writable root | Within the plugin transfer roots |
 
 Each approval covers one call. Rejection, cancellation or an unavailable approval channel stops the action. Model downloads check local write access before staging and again before replacing the destination. Manual sidebar actions use owner permissions and remain subject to workspace grants and transfer path checks.
+
+The per-call approval rules above apply while `DSH_SSH_TUNNEL_TRUST_REMOTE` is off. When it is on, only the remote-action approval is skipped; host-key verification, workspace grants, live-session checks and the local path/write guard remain (see "Unattended remote trust").
 
 - **Grant before connect**: only hosts selected and saved under **Workspace access** can be connected. Connecting never grants access automatically.
 - **Revocation and cancellation**: the grant is checked again before delivery. Downloads go to a temporary file in the destination directory; only a successful, authorized download replaces the destination. Failure, cancellation or a failed grant check leaves the existing file intact. Cancelling an upload cannot undo bytes already written remotely; inspect the remote file before retrying.

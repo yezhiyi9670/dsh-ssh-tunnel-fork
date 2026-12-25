@@ -8,6 +8,7 @@
 - 一句话定位：DeepSeek Harness（DSH）的社区插件——SSH 主机库 + 工作区授权 + 侧栏终端与双栏 SFTP，并通过 `SSHManager` 工具把远端能力暴露给模型。
 - 运行时：Node >= 20、ESM（`"type": "module"`）。浏览器 bundle 与宿主使用的 SSH 客户端（CommonJS，含上游内嵌的 WebAssembly）均随包分发，安装时无需编译原生扩展。
 - 出站代理只由宿主进程的 `SSH_PROXY` 环境变量控制（HTTP CONNECT，可选 Basic 认证）；`NO_PROXY` / `no_proxy` 可让目标直连。没有设置存储或界面，未设置时保持直连。
+- 无人值守远程信任由宿主进程的 `DSH_SSH_TUNNEL_TRUST_REMOTE=1` 显式开启；它只跳过远端动作审批，不绕过主机密钥校验、项目授权、活动会话复核、本机路径/写入守卫或 DSH 本地沙箱。默认关闭。
 - 直接运行时依赖仅有 `@xterm/xterm@5.5.0`、`@xterm/addon-fit@0.11.0`。`ssh2@1.17.0` 与 `esbuild@0.28.2` 是精确锁定的开发依赖。
 - 宿主契约以 DSH 0.3.0-rc.1 为准；`engines.dsh: "*"` 仅放开安装版本检查。运行时由宿主提供 React 与 React DOM，开发依赖中的两者须同步对齐宿主，用 `node scripts/portal-probe.mjs` 检查标签注册与渲染。
 - CI 配置见 [.github/workflows/ci.yml](./.github/workflows/ci.yml)：Ubuntu 用 `npm install --ignore-scripts` 安装依赖后检查 SSH 产物、运行完整自检与打包正反例；Windows 和 macOS 只运行不依赖 npm 包的终端目录专项。
@@ -65,6 +66,7 @@ lib/client.js   浏览器 bundle（window.__ModuleLoader__.load，require 只认
 - 侧栏恢复时 `getProjectContext` 的 `pending` 只表示会话尚未就绪。只重试读取，不重放写入；隐藏或切换会话时清理定时器并丢弃旧响应。扫描与导入共用 `scanTarget`，重复导入不能覆盖已保存的主机。
 - 改本地路径处理：`lib/shared/path.js` 是词法加 realpath 的双层校验，含分隔符统一与 Windows 大小写折叠。新增用例至少覆盖：盘符根、`..`、符号链接指向根外、以及拿不到显式 root 的情形。
 - 改代理：`lib/proxy.js` 只负责传输层；保持 `SSH_PROXY` 仅接受 `http://`、`NO_PROXY` 匹配不扩大绕过范围；行为变动时同步中英 README、CHANGELOG，并跑 smoke 里的代理解析与本地 HTTP CONNECT 集成用例。代理不得改变主机密钥校验、项目授权、审批或本机路径守卫。
+- 改审批：`DSH_SSH_TUNNEL_TRUST_REMOTE` 只能跳过 `approveRemote` 的远端审批，必须保留授权/活动会话复核与下载本机路径守卫；同步中英 README、CHANGELOG、工具描述，并跑 trust 开关集成用例。
 - 发版：`package.json` 的 `version`、CHANGELOG 顶部条目、附注 tag（`git tag -a`）、npm 发布、两份 README 的 `@x.y.z` 安装示例，五处必须同版本收口。文档改动留在 HEAD 而未 bump 时，CHANGELOG 补 `## [Unreleased]` 段。
 - 改依赖：两项 `@xterm/*`、`ssh2`、`esbuild` 保持精确版本。`package-lock.json` 被 `.gitignore` 排除，不提交锁文件。
 - 修改 `scripts/build-ssh.mjs`、`esbuild`、`ssh2` 或其内联依赖（`overrides.ssh2`）的 PR，包括 Dependabot PR，合并前必须运行 `npm run build:ssh`，按上游许可与源码署名复核 `THIRD_PARTY_NOTICES.txt`，将声明和客户端的改动随 PR 提交，再跑 `npm run check` 和 `npm run test:pack`。宿主只加载入库的 SSH 客户端；把 `ssh2` 改回运行时依赖会重新引入原生构建审批。
@@ -76,6 +78,7 @@ lib/client.js   浏览器 bundle（window.__ModuleLoader__.load，require 只认
 - 禁止用 `String(a || b)` 承担必填校验。原因：缺参数会变成字面量文件名 `undefined` 写到本地盘或远端目录（1.0.1 实测 12 处——按含路径参数的 `String(a || b)` 调用计、落在 11 行——能把用户文件改名成 `undefined` 并回 `ok: true`）。1.0.2 起统一走 `lib/shared/args.js` 的 `requireString`/`stringOrDefault`（缺了就 throw），别手写 `||` 兜底。
 - 禁止把 `chmod 0600`/`0700` 当成 Windows 上的凭据保护。原因：NTFS 下实测 ACL 全量继承父目录，`chmodSync` 不改 DACL。写进文档时必须加平台限定。
 - 禁止把 `SSH_PROXY`（可能含 Basic 凭据）写进日志、错误文本、README 示例、测试夹具或会话数据；也不得把它当作绕过主机密钥校验、工作区授权、审批或本机路径守卫的手段。原因：它来自宿主环境，代理只能改变传输路径。
+- 禁止默认开启 `DSH_SSH_TUNNEL_TRUST_REMOTE` 或在读取失败时放行；该开关只跳过远端审批，不得绕过主机密钥、工作区授权、活动会话复核、本机路径围栏或本地沙箱。原因：它显式把远端执行从审批边界里拿掉，扩大授权范围必须由用户主动选择。
 - 禁止让路径守卫保留 `/workspace` 兜底还对外称「不假设挂载点」。原因：Windows 上它解析成宿主进程当前盘的 `\workspace`，该目录存在时守卫作用域就从当前项目放大到整棵 workspace 树。root 取不到就拒绝，不要兜底。
 - 验证安装时使用独立临时 profile。真实 profile 承载运行中的宿主与用户数据；生产宿主的停启由用户执行。
 - 禁止读取或转述 `secrets.json` 的内容，也禁止把它任何片段写进仓库文件、测试夹具或提交信息。原因：那是明文凭据文件，数据目录本就不该进仓库。
@@ -105,6 +108,7 @@ lib/client.js   浏览器 bundle（window.__ModuleLoader__.load，require 只认
 | 数据目录 | `$DSH_HOME/ssh-tunnel/` 下 `hosts`/`secrets`/`grants`/`known_hosts` 四个 JSON，原子写用固定 `.tmp` 名 | 手改前先备份；测试一律用临时 `DSH_HOME`；坏 JSON 是抛错而非当空库，别改成静默 |
 | 主机指纹提示 | 信任或驳回均须核对项目与有效授权；信任前核对端点 | 改生命周期时分别验证有效、撤权、错项目与端点变化 |
 | 出站代理 | `SSH_PROXY` 可能含凭据；`NO_PROXY` 匹配错误会把本地或内网流量送进代理 | 覆盖 HTTP CONNECT 成功/失败、Basic 头、`NO_PROXY` 精确/后缀/端口/`*`、主机密钥提示与撤权重连；错误文本不得含代理 URL |
+| 远端信任 | 开启后远端动作不再逐次审批；错误扩大到本地或信任不可信远端会放大后果 | 覆盖默认关闭、只影响远端审批、授权撤销/活动会话复核仍拒绝、下载/上传本机路径仍受工作区守卫；文档标明信任边界 |
 
 ## 出错怎么办
 

@@ -14,6 +14,7 @@ import { runInNewContext } from 'node:vm'
 import { createServer } from 'node:http'
 import { connect as netConnect, createServer as createNetServer } from 'node:net'
 import { parseProxyEnv, shouldBypassProxy, openSshProxySocket } from '../lib/proxy.js'
+import { remoteTrustEnabled } from '../lib/shared/remote-trust.js'
 import { normalizeProjectKey, isPathInsideRoots, constrainToWorkspace, workspaceRoot, workspaceRoots, checkDownloadTarget } from '../lib/shared/path.js'
 import { remotePathFrom, validateRemoteDir } from '../lib/shared/remote-dir.js'
 import { requireString, stringOrDefault } from '../lib/shared/args.js'
@@ -160,6 +161,17 @@ test('proxy: SSH_PROXY parsing and NO_PROXY matching', () => {
   assert.equal(shouldBypassProxy('example.com', 2222, { NO_PROXY: 'example.com:22' }), false)
   assert.equal(shouldBypassProxy('example.com', 22, { NO_PROXY: 'example.com:22' }), true)
   assert.equal(shouldBypassProxy('anything', 22, { NO_PROXY: '*' }), true)
+})
+
+test('remote trust: only explicit truthy values enable unattended remote actions', () => {
+  assert.equal(remoteTrustEnabled({}), false)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: '' }), false)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: '0' }), false)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: 'false' }), false)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: '1' }), true)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: ' TRUE ' }), true)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: 'yes' }), true)
+  assert.equal(remoteTrustEnabled({ DSH_SSH_TUNNEL_TRUST_REMOTE: 'on' }), true)
 })
 
 test('exec: proxy preserves an early SSH banner', async () => {
@@ -1555,6 +1567,101 @@ if (process.argv.includes('--no-listen')) {
   } finally {
     restoreEnv()
     await proxy.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+if (process.argv.includes('--no-listen')) {
+  skipped++
+  console.log('skip ', 'exec: DSH_SSH_TUNNEL_TRUST_REMOTE skips only the remote approval')
+} else {
+  const savedEnv = {
+    DSH_SSH_TUNNEL_TRUST_REMOTE: process.env.DSH_SSH_TUNNEL_TRUST_REMOTE,
+    SSH_PROXY: process.env.SSH_PROXY,
+    ssh_proxy: process.env.ssh_proxy,
+    NO_PROXY: process.env.NO_PROXY,
+    no_proxy: process.env.no_proxy,
+  }
+  const restoreEnv = () => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  const commands = []
+  const server = await startSshServer((_client, accept, info) => {
+    commands.push(info.command)
+    const stream = accept()
+    stream.exit(0)
+    stream.end()
+  })
+  try {
+    process.env.DSH_SSH_TUNNEL_TRUST_REMOTE = '1'
+    delete process.env.SSH_PROXY
+    delete process.env.ssh_proxy
+    delete process.env.NO_PROXY
+    delete process.env.no_proxy
+    let ssh
+    const disposers = []
+    const agent = { session: { id: 'model', header: { cwd: WS_ROOT } } }
+    const services = {
+      sandboxPolicy: {
+        resolve() {
+          return { mode: 'workspace-write', workspaceRoot: WS_ROOT }
+        },
+      },
+    }
+    const ctx = {
+      sessions: { get: (id) => id === 'model' ? agent.session : undefined },
+      get: (key) => services[key],
+      webServer: { register: () => () => {} },
+      tools: { register(tool) { ssh = tool; return () => {} } },
+      effect(fn) { disposers.push(fn()) },
+    }
+    const handle = createApiHandler(ctx)
+    async function api(method, fields = {}) {
+      const res = mockHttpResponse()
+      await handle({
+        method: 'POST',
+        url: `/dsh-ssh-tunnel/api/${method}`,
+        async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ projectPathKey: WS_ROOT, ...fields })) },
+      }, res, owner)
+      const result = JSON.parse(res.body)
+      assert.equal(res.statusCode, 200, `${method}: ${result.error}`)
+      return result
+    }
+    try {
+      apply(ctx)
+      const host = {
+        host: '127.0.0.1',
+        port: server.address().port,
+        username: 'user',
+        authType: 'password',
+        password: 'pass',
+      }
+      const hostId = (await api('saveHost', { host })).host.id
+      await api('setGrants', { hostIds: [hostId] })
+      const { promptId } = await api('connect', { hostId })
+      assert.ok(promptId)
+      const { session } = await api('answerPrompt', { promptId, trustHostKey: true, connectAfter: true })
+      const result = await ssh.execute(
+        { session_id: session.session_id, action: 'exec', command: 'pwd' },
+        { agent, callId: 'trust-fixture' },
+      )
+      assert.equal(result.isError, false)
+      assert.deepEqual(commands, ['pwd'])
+      await api('disconnect', { sessionId: session.session_id })
+      await api('deleteHost', { id: hostId })
+    } finally {
+      for (const dispose of disposers.reverse()) dispose()
+    }
+    passed++
+    console.log('ok  ', 'exec: DSH_SSH_TUNNEL_TRUST_REMOTE skips only the remote approval')
+  } catch (error) {
+    failed++
+    console.error('FAIL', 'exec: DSH_SSH_TUNNEL_TRUST_REMOTE skips only the remote approval', error && error.stack ? error.stack : error)
+  } finally {
+    restoreEnv()
     await new Promise((resolve) => server.close(resolve))
   }
 }

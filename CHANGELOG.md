@@ -15,10 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 新增
 
 - 支持用 `SSH_PROXY` 环境变量为所有 SSH 连接配置 HTTP CONNECT 出站代理（可选 Basic 认证）；`NO_PROXY` / `no_proxy` 可让指定目标直连。不新增设置存储或界面；代理只影响传输，不改变主机密钥校验、工作区授权、审批与本机路径守卫。
+- 新增 `DSH_SSH_TUNNEL_TRUST_REMOTE=1` 环境开关：明确信任远端账号或容器时，跳过每次远程 `exec` / 终端输入 / 远端写入 / 上传的审批，便于无人值守；主机密钥校验、工作区授权、活动会话复核、本机路径守卫和 DSH 本地沙箱不变。默认关闭。
 
 ### Added
 
 - `SSH_PROXY` can now route every SSH connection through an HTTP CONNECT proxy (optional Basic authentication); `NO_PROXY` / `no_proxy` keeps selected destinations direct. No settings storage or UI is added; the proxy changes transport only and leaves host-key verification, workspace grants, approvals and the local path guard unchanged.
+- Added the `DSH_SSH_TUNNEL_TRUST_REMOTE=1` environment switch: when the remote account or container is explicitly trusted, it skips the per-call approval for remote `exec`, terminal input, remote writes and uploads for unattended operation. Host-key verification, workspace grants, live-session checks, the local path guard and the DSH local sandbox are unchanged. Off by default.
 
 ## [1.4.0] - 2026-12-13
 
